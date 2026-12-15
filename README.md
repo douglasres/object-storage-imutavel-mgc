@@ -34,7 +34,7 @@ Script PowerShell para **criar e verificar buckets imutáveis (Object Lock / WOR
 | Modo suportado | **Apenas COMPLIANCE**. Objeto retido não pode ser apagado nem alterado por **ninguém** (nem admin, nem suporte) até o fim da retenção |
 | Pré-requisito | Bucket **versionado** |
 | Retroatividade | Habilitar o lock **não** protege objetos que já existiam. Vale para o que for gravado depois |
-| Consistência | Versionamento, lock e policy têm **consistência eventual**. Configure **antes** de gravar dados. O script aguarda a propagação |
+| Consistência | Versionamento, lock e policy têm **consistência eventual**. Configure **antes** de gravar dados. O script aguarda a propagação. ⚠️ A Veeam não dá suporte a S3 compatível com consistência eventual: pedir posicionamento formal da MGC sobre o modelo de consistência da gravação de objetos e a validação com Veeam |
 | Custo | Durante a retenção, o espaço ocupado é cobrado e **não pode ser liberado** |
 
 ## Modos do script
@@ -44,7 +44,7 @@ Script PowerShell para **criar e verificar buckets imutáveis (Object Lock / WOR
 | **1 – Veeam** | Bucket versionado + Object Lock **habilitado sem retenção padrão** | Veeam B&R / Veeam Agent. A Veeam define a retenção **por objeto** e recomenda **não** ter retenção padrão no bucket | `mgc` + **AWS CLI** (`put-object-lock-configuration` só com `ObjectLockEnabled`) |
 | **2 – Retenção** | Bucket versionado + **retenção padrão COMPLIANCE** em dias/anos | rclone, scripts, arquivamento, dumps de banco | `mgc` (`object-storage buckets object-lock set`) |
 
-> ⚠️ **Modo Veeam: validar em lab antes de produção.** O `mgc ... object-lock set` sempre grava uma retenção padrão. Por isso o modo Veeam usa a AWS CLI para habilitar o lock sem regra. **Ainda não está confirmado** que a MGC aceita Object Lock habilitado sem `DefaultRetention`. Se o passo falhar, **não** use o modo 2 no Veeam sem alinhar com a MGC.
+> **Validação parcial (15/12/2026, br-se1):** a MGC **aceita Object Lock habilitado sem retenção padrão**, que é o requisito do Veeam. No bucket de teste, o `get-object-lock-configuration` da AWS CLI devolveu só `ObjectLockEnabled: Enabled`, e o `mgc ... object-lock get` exibiu `Rule.DefaultRetention` com `Days: 0`, `Mode: ""` e `Years: 0` (o mgc mostra assim a regra vazia; o script já interpreta isso como "sem retenção padrão"). **Ainda pendentes:** etapa 3 (job do Veeam com imutabilidade) e etapa 4 (tentativa de apagar versão retornando `AccessDenied`).
 
 ## Classificação
 
@@ -153,7 +153,7 @@ Use um bucket **descartável** e imutabilidade de **1 dia**.
 | Etapa | Ação | Resultado esperado | Se falhar |
 |---|---|---|---|
 | 1 | Opção 1, modo 1, bucket `veeam-lab-immut` | Bucket criado e versionado | Verificar autenticação mgc |
-| 2 | Opção 2 no mesmo bucket | `ObjectLockEnabled: Enabled` e **sem** `DefaultRetention` | A MGC exige retenção padrão → **parar** e alinhar com a MGC |
+| 2 ✅ | Opção 2 no mesmo bucket | Veredito **PRONTO PARA VEEAM** (`ObjectLockEnabled: Enabled`, sem retenção padrão) | A MGC exige retenção padrão → **parar** e alinhar com a MGC. *Validado em 15/12/2026* |
 | 3 | Veeam: repositório S3 compatível + imutabilidade de 1 dia + backup | Job com sucesso, sem alerta de imutabilidade | Coletar o log do Veeam |
 | 4 | `aws s3api delete-object --bucket veeam-lab-immut --key <obj> --version-id <id> --endpoint-url https://br-se1.magaluobjects.com --profile mgc` | `AccessDenied`, ou seja, imutável | Se apagar, **não** há imutabilidade. Não ir para produção |
 | 5 | Após o vencimento (1 dia + folga do Veeam) | Veeam remove os pontos vencidos | Revisar o ciclo de vida das versões |
@@ -176,6 +176,8 @@ Use um bucket **descartável** e imutabilidade de **1 dia**.
 | `mgc` não encontrado | Fora do PATH e fora da pasta atual | Executar de dentro da pasta do `mgc.exe` |
 | `api-key not set, see how to set it with "mgc object-storage api-key -h"` | O `mgc` usa um key pair de Object Storage separado do `mgc auth login` | `mgc object-storage api-key list` → `mgc object-storage api-key set <id>` → `mgc object-storage api-key current` |
 | `AccessDenied` / 401 / 403 | Credencial sem escopo de Object Storage, ou região diferente da URL | Revisar API key e região; `mgc object-storage api-key` |
+| Veeam: `NoSuchBucket` em `Cloud.AcquireLock` | O bucket configurado no repositório não existe para aquela chave/região (ex.: criação falhou antes) ou o Veeam criou buckets próprios (opção de múltiplos buckets, padrão a partir do 12.3.1) | `aws s3api head-bucket --bucket <nome> ...` precisa voltar sem erro; escolher o bucket pelo **Browse**; desligar a opção de múltiplos buckets |
+| `aws` não reconhecido logo após instalar | PATH da janela aberta não foi atualizado | Usar `& "$env:ProgramFiles\Amazon\AWSCLIV2\aws.exe"` ou reabrir o PowerShell |
 | `AWS CLI não encontrada` | Modo Veeam requer a AWS CLI | Ver *Preparar a AWS CLI* |
 | `Perfil 'mgc' da AWS CLI não configurado` | Falta o `aws configure --profile mgc` | Ver *Preparar a AWS CLI* |
 | `Suggestion [3,General]: O comando mgc não foi encontrado...` ao sair | Versão antiga do script | Baixar de novo: o script agora resolve o caminho completo do `mgc.exe` |

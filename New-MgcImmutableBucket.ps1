@@ -327,22 +327,68 @@ function Test-AwsCliQuiet {
     return [bool]$script:AwsExe
 }
 
+function Get-JsonOrNull([string]$Text) {
+    if (-not $Text -or $Text -like 'ERRO:*') { return $null }
+    try { return (ConvertFrom-Json -InputObject $Text) } catch { return $null }
+}
+
+function Get-LockVerdict($LockObj) {
+    <#
+      Normaliza a configuração de Object Lock (formato mgc ou aws) e devolve:
+        Enabled (bool), HasDefault (bool), Mode, Days, Years
+      O mgc exibe regra vazia como Rule.DefaultRetention { Days:0, Mode:"", Years:0 } → tratado como SEM retenção padrão.
+    #>
+    if ($null -eq $LockObj) { return $null }
+    $cfg = if ($LockObj.PSObject.Properties['ObjectLockConfiguration']) { $LockObj.ObjectLockConfiguration } else { $LockObj }
+    $enabled = ($cfg.PSObject.Properties['ObjectLockEnabled'] -and "$($cfg.ObjectLockEnabled)" -eq 'Enabled')
+    $mode = ''; $days = 0; $years = 0
+    if ($cfg.PSObject.Properties['Rule'] -and $cfg.Rule -and $cfg.Rule.PSObject.Properties['DefaultRetention']) {
+        $dr = $cfg.Rule.DefaultRetention
+        if ($dr.PSObject.Properties['Mode'])  { $mode  = "$($dr.Mode)" }
+        if ($dr.PSObject.Properties['Days'])  { $days  = [int]("0$($dr.Days)") }
+        if ($dr.PSObject.Properties['Years']) { $years = [int]("0$($dr.Years)") }
+    }
+    $hasDefault = ($mode -ne '' -or $days -gt 0 -or $years -gt 0)
+    return [pscustomobject]@{ Enabled = $enabled; HasDefault = $hasDefault; Mode = $mode; Days = $days; Years = $years }
+}
+
 function Show-BucketStatus([string]$Bucket) {
     Write-Title "Status do bucket '$Bucket'  (região: $script:Region)  [LEITURA]"
+
+    $verRaw  = Get-BucketVersioning $Bucket
+    $lockRaw = Get-BucketLockMgc $Bucket
+    $awsRaw  = $null
+
     Write-Host 'Versionamento:' -ForegroundColor Gray
-    Write-Host ('  ' + (Get-BucketVersioning $Bucket))
+    Write-Host ('  ' + $verRaw)
     Write-Host 'Object Lock (mgc):' -ForegroundColor Gray
-    Write-Host ('  ' + (Get-BucketLockMgc $Bucket))
+    Write-Host ('  ' + $lockRaw)
     if (Test-AwsCliQuiet) {
         Write-Host "Object Lock (aws, perfil '$AwsProfile'):" -ForegroundColor Gray
-        try   { Write-Host ('  ' + (Invoke-Aws @('s3api', 'get-object-lock-configuration', '--bucket', $Bucket))) }
+        try   { $awsRaw = Invoke-Aws @('s3api', 'get-object-lock-configuration', '--bucket', $Bucket); Write-Host ('  ' + $awsRaw) }
         catch { Write-Host "  $($_.Exception.Message)" -ForegroundColor DarkGray }
     }
+
+    # ── Veredito ────────────────────────────────────────────────────────────
+    $ver = Get-JsonOrNull $verRaw
+    $versioningOn = ($ver -and $ver.PSObject.Properties['Status'] -and "$($ver.Status)" -eq 'Enabled')
+    $lock = Get-LockVerdict (Get-JsonOrNull $(if ($awsRaw) { $awsRaw } else { $lockRaw }))
+
     Write-Host ''
-    Write-Host 'Interpretação:' -ForegroundColor Gray
-    Write-Host '  Versionamento "Enabled" + ObjectLockEnabled "Enabled"' -ForegroundColor DarkGray
-    Write-Host '    sem Rule/DefaultRetention ........ pronto para Veeam (retenção por objeto)' -ForegroundColor DarkGray
-    Write-Host '    com DefaultRetention COMPLIANCE .. retenção padrão para todo objeto novo' -ForegroundColor DarkGray
+    Write-Host 'Veredito:' -ForegroundColor Gray
+    if (-not $versioningOn) {
+        Write-Err  'Versionamento NÃO está ativo → bucket NÃO serve para imutabilidade.'
+    }
+    elseif ($null -eq $lock -or -not $lock.Enabled) {
+        Write-Err  'Object Lock NÃO está habilitado → bucket NÃO é imutável.'
+    }
+    elseif (-not $lock.HasDefault) {
+        Write-Ok   'PRONTO PARA VEEAM: versionamento ativo + Object Lock habilitado, SEM retenção padrão (Veeam define a retenção por objeto).'
+    }
+    else {
+        $ret = if ($lock.Years -gt 0) { "$($lock.Years) ano(s)" } else { "$($lock.Days) dia(s)" }
+        Write-Warn "RETENÇÃO PADRÃO ATIVA: $($lock.Mode) por $ret em todo objeto novo. Adequado para rclone/scripts; a Veeam recomenda NÃO usar retenção padrão."
+    }
 }
 
 function Show-ServicePoints {
