@@ -76,8 +76,12 @@ function Invoke-AwsTraced {
     # Último status HTTP e Request ID vistos no debug (cobre retries automáticos da CLI)
     $httpAll  = @([regex]::Matches($dbg, '"(?:PUT|GET|DELETE|HEAD|POST) [^"]*" (\d{3})') | ForEach-Object { $_.Groups[1].Value })
     $reqIds   = @([regex]::Matches($dbg, "(?i)'x-amz-request-id': '([^']+)'") | ForEach-Object { $_.Groups[1].Value })
-    if (-not $reqIds) { $reqIds = @([regex]::Matches($dbg, "(?i)request-?id'?\s*[:=]\s*'?([0-9a-f][0-9a-f-]{15,})") | ForEach-Object { $_.Groups[1].Value }) }
+    # A MGC não envia x-amz-request-id no header; o Request ID vem no corpo XML do erro
+    if (-not $reqIds) { $reqIds = @([regex]::Matches($dbg, '<RequestId>([^<]+)</RequestId>') | ForEach-Object { $_.Groups[1].Value }) }
     $errCode = ([regex]::Match($dbg + "`n" + $out, '\(([A-Za-z]+)\) when calling')).Groups[1].Value
+    $errMsg  = ([regex]::Match($dbg, '<Message>([^<]+)</Message>')).Groups[1].Value
+    $srvDate = ([regex]::Match($dbg, "'date': '([^']+)'")).Groups[1].Value
+    $attempt = ([regex]::Matches($dbg, 'attempt=(\d+)') | ForEach-Object { [int]$_.Groups[1].Value } | Measure-Object -Maximum).Maximum
 
     if ($code -ne 0) {
         Add-Content -Path $dbgPath -Value ("===== {0:yyyy-MM-dd HH:mm:ss.fff} {1} (exit {2})" -f (Get-Date), $Label, $code)
@@ -89,6 +93,9 @@ function Invoke-AwsTraced {
         HttpChain  = ($httpAll -join '>')      # ex.: 500>404 indica retry da CLI
         RequestIds = ($reqIds | Select-Object -Unique) -join ' | '
         ErrorCode  = $errCode
+        ErrorMsg   = $errMsg
+        ServerDate = $srvDate
+        Attempts   = $attempt
     }
 }
 
@@ -136,6 +143,9 @@ for ($i = 1; $i -le $Cycles; $i++) {
         DeleteHttp        = $(if ($del) { $del.HttpChain } else { '' })
         DeleteErro        = $(if ($del) { $del.ErrorCode } else { 'sem versionId' })
         DeleteRequestId   = $(if ($del) { $del.RequestIds } else { '' })
+        DeleteMensagem    = $(if ($del) { $del.ErrorMsg } else { '' })
+        DeleteTentativas  = $(if ($del) { $del.Attempts } else { '' })
+        DeleteDataServidor= $(if ($del -and -not ($del.Code -eq 0)) { $del.ServerDate } else { '' })
         ListOK            = ($lst.Code -eq 0)
         ListErro          = $lst.ErrorCode
         ListRequestId     = $(if ($lst.Code -ne 0) { $lst.RequestIds } else { '' })
@@ -164,7 +174,9 @@ Write-Host ("LIST com erro .................. {0}" -f $listFail.Count)
 if ($delFail) {
     Write-Host ''
     Write-Host 'Falhas de DELETE (para o ticket):' -ForegroundColor Yellow
-    $delFail | Select-Object Ciclo, DeleteHora, VersionId, DeleteHttp, DeleteErro, DeleteRequestId, VersoesRestantes | Format-Table -AutoSize | Out-Host
+    $delFail | Select-Object Ciclo, DeleteHora, VersionId, DeleteHttp, DeleteErro, DeleteRequestId, DeleteTentativas, VersoesRestantes | Format-Table -AutoSize | Out-Host
+    $msgs = @($delFail | Group-Object DeleteMensagem | ForEach-Object { "  {0}x  {1}" -f $_.Count, $_.Name })
+    if ($msgs) { Write-Host 'Mensagens de erro:' -ForegroundColor Yellow; $msgs | ForEach-Object { Write-Host $_ } }
 }
 if ($listFail) {
     Write-Host 'Falhas de LIST:' -ForegroundColor Yellow
@@ -173,7 +185,8 @@ if ($listFail) {
 Write-Host "Anexe ao ticket: $csvPath" -ForegroundColor Green
 if (Test-Path $dbgPath) { Write-Host "e o debug das falhas: $dbgPath (revise: não contém o secret, mas contém o Access Key ID)" -ForegroundColor Green }
 
-# Limpeza de sobras (versões que não foram apagadas)
+# Limpeza de sobras (versões que não foram apagadas). Objetos retidos por Object Lock não saem.
+$ErrorActionPreference = 'Continue'
 $left = & $aws s3api list-object-versions --bucket $Bucket --prefix $Prefix @common 2>$null | ConvertFrom-Json
 $leftovers = @()
 if ($left) {
@@ -182,5 +195,10 @@ if ($left) {
 }
 if ($leftovers.Count -gt 0) {
     Write-Host "Limpando $($leftovers.Count) sobra(s) em '$Prefix'..." -ForegroundColor DarkGray
-    foreach ($o in $leftovers) { & $aws s3api delete-object --bucket $Bucket --key $o.Key --version-id $o.VersionId @common 2>$null | Out-Null }
+    $kept = 0
+    foreach ($o in $leftovers) {
+        & $aws s3api delete-object --bucket $Bucket --key $o.Key --version-id $o.VersionId @common 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { $kept++ }
+    }
+    if ($kept) { Write-Host "$kept sobra(s) não puderam ser apagadas (provável retenção de Object Lock no bucket). Verifique: aws s3api get-object-lock-configuration --bucket $Bucket" -ForegroundColor Yellow }
 }
