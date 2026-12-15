@@ -62,7 +62,7 @@ O script pede confirmação forte antes do passo [IMPACTO]: é preciso **digitar
 |---|---|
 | PowerShell | Windows PowerShell **5.1** ou PowerShell **7+** |
 | CLI `mgc` | `mgc.exe` no PATH ou na pasta onde o script é executado |
-| Autenticação mgc | `mgc auth login` com acesso a Object Storage, ou `-UseApiKeyEnv` com `$env:MGC_API_KEY`. Gerenciamento de chaves: `mgc object-storage api-key` |
+| Autenticação mgc | `mgc auth login` **e** o key pair de Object Storage selecionado: `mgc object-storage api-key set <id>` (são credenciais separadas) |
 | AWS CLI v2 (modo Veeam e verificação extra) | Perfil com as chaves S3 da MGC: `aws configure --profile mgc` (Access Key, Secret, região `br-se1`/`br-ne1`). O script injeta `--endpoint-url` sozinho |
 
 ## Preparar a AWS CLI (modo Veeam)
@@ -174,6 +174,7 @@ Use um bucket **descartável** e imutabilidade de **1 dia**.
 |---|---|---|
 | `não está assinado digitalmente` | Mark-of-the-Web | `Unblock-File` (passo 2 da instalação) |
 | `mgc` não encontrado | Fora do PATH e fora da pasta atual | Executar de dentro da pasta do `mgc.exe` |
+| `api-key not set, see how to set it with "mgc object-storage api-key -h"` | O `mgc` usa um key pair de Object Storage separado do `mgc auth login` | `mgc object-storage api-key list` → `mgc object-storage api-key set <id>` → `mgc object-storage api-key current` |
 | `AccessDenied` / 401 / 403 | Credencial sem escopo de Object Storage, ou região diferente da URL | Revisar API key e região; `mgc object-storage api-key` |
 | `AWS CLI não encontrada` | Modo Veeam requer a AWS CLI | Ver *Preparar a AWS CLI* |
 | `Perfil 'mgc' da AWS CLI não configurado` | Falta o `aws configure --profile mgc` | Ver *Preparar a AWS CLI* |

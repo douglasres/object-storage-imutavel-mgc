@@ -181,7 +181,13 @@ function Invoke-Mgc {
     $r = Invoke-Native -Exe $script:MgcExe -CliArgs $full
     if ($r.Code -ne 0) {
         $msg = if ($r.Err) { $r.Err } else { $r.Out }
-        if ($msg -match '(?i)401|403|unauthori|forbidden|access ?denied|not logged|login|token|api.?key') {
+        if ($msg -match '(?i)api-key not set') {
+            $msg += "`n    → O mgc precisa do key pair de Object Storage (separado do 'mgc auth login'):"
+            $msg += "`n      mgc object-storage api-key list   → copie o ID da chave"
+            $msg += "`n      mgc object-storage api-key set <id>"
+            $msg += "`n      mgc object-storage api-key current"
+        }
+        elseif ($msg -match '(?i)401|403|unauthori|forbidden|access ?denied|not logged|login|token|api.?key') {
             $msg += "`n    → Verifique a autenticação do mgc para Object Storage (mgc auth login / mgc object-storage api-key)."
         }
         throw "mgc retornou código $($r.Code)`n    Comando: $($r.CommandLine)`n    $msg"
