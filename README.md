@@ -65,6 +65,34 @@ O script pede confirmação forte antes do passo [IMPACTO]: é preciso **digitar
 | Autenticação mgc | `mgc auth login` com acesso a Object Storage, ou `-UseApiKeyEnv` com `$env:MGC_API_KEY`. Gerenciamento de chaves: `mgc object-storage api-key` |
 | AWS CLI v2 (modo Veeam e verificação extra) | Perfil com as chaves S3 da MGC: `aws configure --profile mgc` (Access Key, Secret, região `br-se1`/`br-ne1`). O script injeta `--endpoint-url` sozinho |
 
+## Preparar a AWS CLI (modo Veeam)
+
+```powershell
+# Onde: estação do operador | PowerShell como ADMINISTRADOR
+# [BAIXO IMPACTO] instala software na estação. Rollback: desinstalar "AWS Command Line Interface v2" no Painel de Controle
+winget install -e --id Amazon.AWSCLI
+# sem winget:  msiexec.exe /i https://awscli.amazonaws.com/AWSCLIV2.msi
+
+# [BAIXO IMPACTO] cria o perfil local com as chaves S3 do Object Storage MGC
+# (o script acha o aws.exe na pasta padrão mesmo antes de o PATH da janela atualizar)
+& "$env:ProgramFiles\Amazon\AWSCLIV2\aws.exe" configure --profile mgc
+#   AWS Access Key ID     → Key ID da API key de Object Storage da MGC
+#   AWS Secret Access Key → Secret da API key (digitado no prompt, fica em %USERPROFILE%\.aws\credentials)
+#   Default region name   → br-se1 (ou br-ne1)
+#   Default output format → json
+
+# [LEITURA] teste de acesso
+& "$env:ProgramFiles\Amazon\AWSCLIV2\aws.exe" s3api list-buckets --endpoint-url https://br-se1.magaluobjects.com --region br-se1 --profile mgc
+```
+
+| Resultado do teste | Ação |
+|---|---|
+| Lista de buckets em JSON | Pronto para o modo Veeam |
+| `InvalidAccessKeyId` / `SignatureDoesNotMatch` | Chave/secret errados ou chave sem escopo de Object Storage: refazer `aws configure` |
+| `AccessDenied` | Região diferente do endpoint, ou chave sem permissão |
+
+> Use uma API key **dedicada** e restrita ao Object Storage. O arquivo `%USERPROFILE%\.aws\credentials` guarda o secret em texto: proteja o perfil do Windows e não use estação compartilhada.
+
 ## Instalação e execução (Windows)
 
 ```powershell
@@ -147,7 +175,9 @@ Use um bucket **descartável** e imutabilidade de **1 dia**.
 | `não está assinado digitalmente` | Mark-of-the-Web | `Unblock-File` (passo 2 da instalação) |
 | `mgc` não encontrado | Fora do PATH e fora da pasta atual | Executar de dentro da pasta do `mgc.exe` |
 | `AccessDenied` / 401 / 403 | Credencial sem escopo de Object Storage, ou região diferente da URL | Revisar API key e região; `mgc object-storage api-key` |
-| `AWS CLI não encontrada` | Modo Veeam requer a AWS CLI | Instalar a AWS CLI v2 e rodar `aws configure --profile mgc` |
+| `AWS CLI não encontrada` | Modo Veeam requer a AWS CLI | Ver *Preparar a AWS CLI* |
+| `Perfil 'mgc' da AWS CLI não configurado` | Falta o `aws configure --profile mgc` | Ver *Preparar a AWS CLI* |
+| `Suggestion [3,General]: O comando mgc não foi encontrado...` ao sair | Versão antiga do script | Baixar de novo: o script agora resolve o caminho completo do `mgc.exe` |
 | Lock falha no modo Veeam | A MGC pode exigir retenção padrão | Ver o aviso do modo Veeam; alinhar com a MGC |
 | Versionamento não confirmado | Consistência eventual | Rodar a opção 2 depois de alguns minutos; reaplicar o lock |
 | Parse error com caracteres estranhos | Arquivo salvo sem BOM | Baixar de novo (passo 1) e, ao editar, salvar como UTF-8 **com BOM** |

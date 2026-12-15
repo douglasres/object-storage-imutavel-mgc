@@ -71,6 +71,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:Region    = $Region
+$script:MgcExe    = $null
+$script:AwsExe    = $null
 $script:DebugJson = [bool]$DebugJson
 
 # Service points (endpoint S3) por região do Object Storage MGC
@@ -176,7 +178,7 @@ function Invoke-Mgc {
     # Prompts internos do mgc ficam invisíveis com a saída capturada e são respondidos "não".
     # Só usamos --no-confirm depois da confirmação explícita no script.
     if ($NoConfirm) { $full += '--no-confirm' }
-    $r = Invoke-Native -Exe 'mgc' -CliArgs $full
+    $r = Invoke-Native -Exe $script:MgcExe -CliArgs $full
     if ($r.Code -ne 0) {
         $msg = if ($r.Err) { $r.Err } else { $r.Out }
         if ($msg -match '(?i)401|403|unauthori|forbidden|access ?denied|not logged|login|token|api.?key') {
@@ -198,7 +200,7 @@ function Get-AwsArgsCommon {
 
 function Invoke-Aws {
     param([Parameter(Mandatory)][string[]]$CliArgs)
-    $r = Invoke-Native -Exe 'aws' -CliArgs (@($CliArgs) + (Get-AwsArgsCommon))
+    $r = Invoke-Native -Exe $script:AwsExe -CliArgs (@($CliArgs) + (Get-AwsArgsCommon))
     if ($r.Code -ne 0) {
         $msg = if ($r.Err) { $r.Err } else { $r.Out }
         throw "aws retornou código $($r.Code)`n    Comando: $($r.CommandLine)`n    $msg"
@@ -206,16 +208,29 @@ function Invoke-Aws {
     return $r.Out
 }
 
+function Resolve-Exe {
+    <#
+      Resolve o caminho completo de um executável: PATH → pasta atual → pasta do script → caminhos extras.
+      Retorna $null se não achar. -ErrorAction Ignore evita a "Suggestion" do PowerShell ao sair.
+    #>
+    param([string]$Name, [string[]]$ExtraPaths = @())
+    $cmd = Get-Command $Name -CommandType Application -ErrorAction Ignore | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    $candidates = @(
+        (Join-Path (Get-Location).Path "$Name.exe"),
+        (Join-Path $PSScriptRoot "$Name.exe")
+    ) + $ExtraPaths
+    foreach ($c in $candidates) { if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c } }
+    return $null
+}
+
 function Test-Prerequisites {
-    if (-not (Get-Command mgc -ErrorAction SilentlyContinue)) {
-        # Windows: permite mgc.exe na pasta atual
-        $local = Join-Path (Get-Location) 'mgc.exe'
-        if (Test-Path $local) { Set-Alias -Name mgc -Value $local -Scope Script }
-        else {
-            Write-Err 'CLI "mgc" não encontrada no PATH nem na pasta atual.'
-            exit 1
-        }
+    $script:MgcExe = Resolve-Exe 'mgc'
+    if (-not $script:MgcExe) {
+        Write-Err 'CLI "mgc" não encontrada no PATH, na pasta atual nem na pasta do script.'
+        exit 1
     }
+    Write-Verbose "mgc: $script:MgcExe"
     if ($UseApiKeyEnv -and [string]::IsNullOrWhiteSpace($env:MGC_API_KEY)) {
         Write-Err '-UseApiKeyEnv informado, mas $env:MGC_API_KEY está vazia.'
         exit 1
@@ -223,10 +238,23 @@ function Test-Prerequisites {
 }
 
 function Test-AwsCli {
-    if (-not (Get-Command aws -ErrorAction SilentlyContinue)) {
+    # Inclui o caminho padrão do MSI: logo após instalar, o PATH da sessão aberta ainda não foi atualizado
+    $script:AwsExe = Resolve-Exe 'aws' @(
+        (Join-Path $env:ProgramFiles 'Amazon\AWSCLIV2\aws.exe')
+    )
+    if (-not $script:AwsExe) {
         Write-Err 'AWS CLI não encontrada. O modo Veeam precisa dela (Object Lock sem retenção padrão).'
-        Write-Host '    Instale: https://aws.amazon.com/cli/  e configure o perfil:' -ForegroundColor DarkGray
-        Write-Host "    aws configure --profile $AwsProfile   (Access Key / Secret do Object Storage MGC; região $script:Region)" -ForegroundColor DarkGray
+        Write-Host '    Instale (PowerShell admin):  winget install -e --id Amazon.AWSCLI' -ForegroundColor DarkGray
+        Write-Host '      ou:                        msiexec.exe /i https://awscli.amazonaws.com/AWSCLIV2.msi' -ForegroundColor DarkGray
+        Write-Host "    Depois configure o perfil:   aws configure --profile $AwsProfile" -ForegroundColor DarkGray
+        return $false
+    }
+    Write-Verbose "aws: $script:AwsExe"
+    # Perfil configurado?
+    $r = Invoke-Native -Exe $script:AwsExe -CliArgs @('configure', 'get', 'aws_access_key_id', '--profile', $AwsProfile)
+    if ($r.Code -ne 0 -or -not $r.Out) {
+        Write-Err "Perfil '$AwsProfile' da AWS CLI não configurado."
+        Write-Host "    Rode: aws configure --profile $AwsProfile   (Access Key ID / Secret do Object Storage MGC; região $script:Region; output json)" -ForegroundColor DarkGray
         return $false
     }
     return $true
@@ -288,13 +316,18 @@ function Wait-VersioningEnabled([string]$Bucket) {
     return $false
 }
 
+function Test-AwsCliQuiet {
+    if (-not $script:AwsExe) { $script:AwsExe = Resolve-Exe 'aws' @((Join-Path $env:ProgramFiles 'Amazon\AWSCLIV2\aws.exe')) }
+    return [bool]$script:AwsExe
+}
+
 function Show-BucketStatus([string]$Bucket) {
     Write-Title "Status do bucket '$Bucket'  (região: $script:Region)  [LEITURA]"
     Write-Host 'Versionamento:' -ForegroundColor Gray
     Write-Host ('  ' + (Get-BucketVersioning $Bucket))
     Write-Host 'Object Lock (mgc):' -ForegroundColor Gray
     Write-Host ('  ' + (Get-BucketLockMgc $Bucket))
-    if (Get-Command aws -ErrorAction SilentlyContinue) {
+    if (Test-AwsCliQuiet) {
         Write-Host "Object Lock (aws, perfil '$AwsProfile'):" -ForegroundColor Gray
         try   { Write-Host ('  ' + (Invoke-Aws @('s3api', 'get-object-lock-configuration', '--bucket', $Bucket))) }
         catch { Write-Host "  $($_.Exception.Message)" -ForegroundColor DarkGray }
