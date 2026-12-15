@@ -160,6 +160,21 @@ Use um bucket **descartável** e imutabilidade de **1 dia**.
 
 **Critério de parada:** qualquer falha nas etapas 2 ou 4 encerra o lab. Nada vai para produção sem as etapas 1 a 4 aprovadas.
 
+## Coleta de evidências: `Test-MgcVersionDelete.ps1`
+
+Reproduz a falha encontrada na homologação: na MGC, o **`DeleteObject` com `versionId` às vezes devolve `404 NoSuchBucket`, mas a versão é apagada mesmo assim**. Isso quebra o `Cloud.AcquireLock` do Veeam. O script gera um CSV pronto para anexar a um chamado.
+
+```powershell
+# [BAIXO IMPACTO] grava e apaga objetos pequenos em lab-mgc-evidence/ (bucket SEM retenção padrão)
+.\Test-MgcVersionDelete.ps1 -Bucket <bucket> -Cycles 50
+```
+
+| Saída | Conteúdo |
+|---|---|
+| `logs\evidencia-mgc-<bucket>-<data>.csv` | Por ciclo: hora do PUT e do DELETE, VersionId, cadeia HTTP (ex.: `500>404` indica retry da CLI), código de erro, **Request ID**, se o LIST falhou, versões restantes |
+| `logs\evidencia-mgc-<bucket>-<data>-debug.log` | `--debug` completo **só das chamadas com falha**. Contém o Access Key ID (não o secret): revise antes de enviar |
+| Resumo na tela | Total de falhas, quantas foram "erro falso" (versão apagada) e falhas de LIST |
+
 ## Boas práticas
 
 - **Imutabilidade curta e suficiente**: 7 a 14 dias cobrem a janela típica de detecção de ransomware. Cada dia a mais é custo travado.
